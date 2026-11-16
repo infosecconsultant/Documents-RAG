@@ -1,0 +1,475 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Documents RAG</title>
+<link rel="icon" href="/icon.ico">
+<style>
+  :root {
+    --bg: #f4f6f9; --panel: #ffffff; --text: #171b21; --muted: #5f6b7a;
+    --line: #e2e6ec; --accent: #1f6feb; --accent-hover: #1a5fd0; --accent-soft: #e8f1ff; --code: #f1f3f6;
+    --warn: #9a5b00; --warn-soft: #fdf1dc; --ok: #1a6b3c; --ok-soft: #e3f4ea;
+    --shadow: 0 1px 2px rgba(16,24,40,.05), 0 4px 14px rgba(16,24,40,.06);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0f1216; --panel: #181c22; --text: #e7e9ec; --muted: #97a1b0;
+      --line: #2a3039; --accent: #4f8ff7; --accent-hover: #6aa2ff; --accent-soft: #15263f; --code: #20252d;
+      --warn: #f0b860; --warn-soft: #3a2c12; --ok: #6fd39a; --ok-soft: #173224;
+      --shadow: 0 1px 2px rgba(0,0,0,.3), 0 6px 18px rgba(0,0,0,.25);
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font: 15px/1.6 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+         -webkit-font-smoothing: antialiased; }
+  main { max-width: 920px; margin: 0 auto; padding: 28px 16px 72px; }
+  header { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 6px; }
+  header img { width: 34px; height: 34px; border-radius: 9px; }
+  h1 { font-size: 21px; margin: 0; letter-spacing: -.01em; }
+  #stats { color: var(--muted); font-size: 13px; flex: 1 1 200px; }
+  .model { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); }
+  #modelbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-height: 30px;
+              margin-bottom: 8px; font-size: 13px; color: var(--muted); }
+  #modelbar.need { color: var(--warn); background: var(--warn-soft); border-radius: 8px; padding: 8px 12px; }
+  #dlbar { flex: 1 1 160px; height: 10px; }
+  textarea, input, select, button { font: inherit; color: inherit; }
+  select, input[type=text], input[type=search] {
+    padding: 8px 11px; background: var(--panel); border: 1px solid var(--line);
+    border-radius: 9px; max-width: 100%; transition: border-color .15s, box-shadow .15s; }
+  nav { display: inline-flex; gap: 2px; padding: 3px; margin: 6px 0 18px; border-radius: 11px;
+        background: var(--code); }
+  nav button { background: none; border: 0; border-radius: 8px; padding: 6px 16px; cursor: pointer;
+               color: var(--muted); font-weight: 600; font-size: 14px; transition: background .15s, color .15s; }
+  nav button:hover { color: var(--text); }
+  nav button.on { color: var(--text); background: var(--panel); box-shadow: 0 1px 2px rgba(16,24,40,.12); }
+  form { display: flex; gap: 12px; flex-wrap: wrap; align-items: flex-end; background: var(--panel);
+         border: 1px solid var(--line); border-radius: 14px; padding: 14px; box-shadow: var(--shadow); }
+  textarea { flex: 1 1 100%; min-height: 76px; resize: vertical; padding: 4px 4px 8px; border: 0;
+             background: transparent; font-size: 16px; line-height: 1.5; }
+  textarea:focus { outline: none; }
+  form:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft), var(--shadow); }
+  input:focus, select:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+  .hint { margin: 14px 2px 0; font-size: 13px; color: var(--muted); }
+  .field { display: flex; flex-direction: column; gap: 3px; flex: 1 1 280px; min-width: 0; }
+  .field label, .check { font-size: 12.5px; color: var(--muted); }
+  .check { display: flex; align-items: center; gap: 6px; flex: 0 0 auto; white-space: nowrap; }
+  .primary { padding: 9px 24px; border: 0; border-radius: 9px; background: var(--accent);
+             color: #fff; font-weight: 600; cursor: pointer; margin-left: auto;
+             transition: background .15s, transform .05s; }
+  .primary:hover:not(:disabled) { background: var(--accent-hover); }
+  .primary:active:not(:disabled) { transform: translateY(1px); }
+  .primary.small { padding: 7px 14px; margin-left: 0; font-size: 13px; }
+  .secondary { padding: 7px 14px; border: 1px solid var(--line); border-radius: 9px;
+               background: var(--panel); cursor: pointer; font-size: 13px; transition: border-color .15s; }
+  .secondary:hover:not(:disabled) { border-color: var(--accent); }
+  .link { background: none; border: 0; padding: 0; color: var(--accent); cursor: pointer; font-size: 13px; }
+  .link:hover { text-decoration: underline; }
+  button:disabled { opacity: .5; cursor: default; }
+  .turn { margin-top: 28px; }
+  .q { font-weight: 600; font-size: 17px; margin-bottom: 4px; letter-spacing: -.005em; }
+  .scope { font-size: 12.5px; color: var(--muted); margin-bottom: 8px; }
+  .a { background: var(--panel); border: 1px solid var(--line); border-radius: 14px;
+       padding: 16px 18px; white-space: pre-wrap; overflow-wrap: anywhere; box-shadow: var(--shadow); }
+  .a code { background: var(--code); padding: 1px 4px; border-radius: 4px; font-size: 13px; }
+  pre { background: var(--code); padding: 10px 12px; border-radius: 8px; overflow-x: auto;
+        font: 12.5px/1.45 ui-monospace, Consolas, monospace; margin: 6px 0; white-space: pre; }
+  .ref { color: var(--accent); font-weight: 600; cursor: pointer; font-size: .85em; padding: 0 3px;
+         border-radius: 5px; background: var(--accent-soft); text-decoration: none; margin: 0 1px; }
+  .ref:hover { background: var(--accent); color: #fff; }
+  .status { color: var(--muted); font-style: italic; }
+  details { margin-top: 8px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel);
+            transition: border-color .15s; }
+  details:hover { border-color: var(--muted); }
+  details.hl { border-color: var(--accent); background: var(--accent-soft); }
+  details.warnbox { border-color: var(--warn); }
+  details.warnbox > summary { color: var(--warn); font-weight: 600; }
+  summary { padding: 8px 12px; cursor: pointer; font-size: 13.5px; }
+  summary b { color: var(--accent); margin-right: 6px; }
+  .src { padding: 0 12px 10px; font-size: 13px; overflow-wrap: anywhere; }
+  .src .txt { white-space: pre-wrap; }
+  a { color: var(--accent); }
+  .srcs-title { margin: 14px 0 0; font-size: 12px; text-transform: uppercase;
+                letter-spacing: .06em; color: var(--muted); }
+  .badge { display: inline-block; font-size: 11.5px; font-weight: 500; padding: 1px 8px; border-radius: 10px;
+           background: var(--code); color: var(--muted); margin-left: 6px; white-space: nowrap; }
+  .badge.old { background: var(--warn-soft); color: var(--warn); }
+  .badge.api { background: var(--ok-soft); color: var(--ok); }
+  #folders { background: var(--panel); border: 1px solid var(--line); border-radius: 14px;
+             padding: 16px 18px; margin-bottom: 16px; box-shadow: var(--shadow); }
+  #folders h2 { font-size: 15px; margin: 0 0 2px; }
+  #folders p { margin: 0 0 8px; font-size: 13px; color: var(--muted); }
+  #folders .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 8px; }
+  #folders input { flex: 1 1 320px; min-width: 0; }
+  #foldlog { margin: 8px 0 0; max-height: 160px; overflow: auto; white-space: pre-wrap; }
+  #docbar { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-bottom: 12px; }
+  #docbar input { flex: 1 1 260px; }
+  #doccount { font-size: 13px; color: var(--muted); }
+  .doc { background: var(--panel); border: 1px solid var(--line); border-radius: 12px;
+         padding: 14px 16px; margin-bottom: 10px; transition: border-color .15s, box-shadow .15s; }
+  .doc:hover { border-color: var(--accent); box-shadow: var(--shadow); }
+  .doc h3 { margin: 0; font-size: 15px; display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; }
+  .doc h3 .id { color: var(--accent); }
+  .doc p { margin: 4px 0 6px; }
+  .doc .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; font-size: 13px; }
+  .files { margin: 8px 0 0; padding: 0; list-style: none; font-size: 13px; }
+  .files li { padding: 3px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <img src="/icon.ico" alt="">
+    <h1>Documents RAG</h1>
+    <span id="stats">loading…</span>
+    <label class="model">Answer model
+      <select id="model" title="The model that writes the answers. Changing it does not change the index."></select>
+    </label>
+  </header>
+  <div id="modelbar">
+    <span id="modelmsg"></span>
+    <button id="dl" type="button" class="primary small" hidden>Download</button>
+    <button id="dlcancel" type="button" class="link" hidden>Keep current model</button>
+    <progress id="dlbar" max="100" value="0" hidden></progress>
+  </div>
+  <nav>
+    <button id="tab-ask" class="on" type="button">Ask</button>
+    <button id="tab-docs" type="button">Documents</button>
+  </nav>
+
+  <section id="ask">
+    <form id="form">
+      <textarea id="q" placeholder="Ask a question about your documents" autofocus></textarea>
+      <div class="field">
+        <label for="scope">Search in</label>
+        <select id="scope"><option value="">All documents</option></select>
+      </div>
+      <label class="check"><input type="checkbox" id="old"> Include superseded versions</label>
+      <button id="go" class="primary">Ask</button>
+    </form>
+    <p class="hint" id="hint">Answers cite the passages they were taken from. Click a citation such as
+       <span class="ref">[1]</span> to read the source.</p>
+    <div id="log"></div>
+  </section>
+
+  <section id="docs" hidden>
+    <div id="folders">
+      <h2>Folders</h2>
+      <p>Files in these folders are indexed and stay on this machine. Press Update after adding,
+         changing or removing files.</p>
+      <ul class="files" id="foldlist"></ul>
+      <div class="row">
+        <input type="text" id="folddir" placeholder="Paste a folder path to add, e.g. D:\Documents\Manuals" spellcheck="false">
+        <button type="button" id="foldadd" class="primary small">Add folder and update</button>
+        <button type="button" id="foldscan" class="secondary" hidden>Update from folders</button>
+      </div>
+      <div id="foldstate" class="scope" style="margin:8px 0 0"></div>
+      <details id="skipbox" class="warnbox" hidden>
+        <summary id="skipsum"></summary>
+        <ul class="files" id="skiplist" style="padding:0 12px 8px"></ul>
+      </details>
+      <pre id="foldlog" hidden></pre>
+    </div>
+    <div id="docbar">
+      <input type="search" id="filter" placeholder="Filter by name, folder or summary">
+      <label class="check"><input type="checkbox" id="onlyapi"> With API definitions</label>
+      <span id="doccount"></span>
+    </div>
+    <div id="doclist"></div>
+  </section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const plural = (n, word) => `${n.toLocaleString()} ${word}${n === 1 ? '' : 's'}`;
+const post = (url, body) => fetch(url, {method: 'POST', headers: {'Content-Type': 'application/json'},
+                                        body: JSON.stringify(body)});
+let DOCS = [];
+
+function showTab(name) {
+  $('ask').hidden = name !== 'ask'; $('docs').hidden = name !== 'docs';
+  $('tab-ask').classList.toggle('on', name === 'ask');
+  $('tab-docs').classList.toggle('on', name === 'docs');
+}
+$('tab-ask').onclick = () => showTab('ask');
+$('tab-docs').onclick = () => showTab('docs');
+if (location.hash === '#documents') showTab('docs');
+
+// Reads a streamed response of JSON lines, calling onEvent for each.
+async function readLines(res, onEvent) {
+  const reader = res.body.getReader(), dec = new TextDecoder();
+  let buf = '';
+  for (;;) {
+    const {done, value} = await reader.read();
+    if (done) break;
+    buf += dec.decode(value, {stream: true});
+    let i;
+    while ((i = buf.indexOf('\n')) >= 0) {
+      const line = buf.slice(0, i); buf = buf.slice(i + 1);
+      if (line) onEvent(JSON.parse(line));
+    }
+  }
+}
+
+// ---------------------------------------------------------------- what is indexed
+function loadStats() {
+  return fetch('/api/stats').then(r => r.json()).then(s => {
+    const old = s.superseded_files ? `, ${s.superseded_files} superseded` : '';
+    $('stats').textContent = `${plural(s.documents, 'document')} · ${plural(s.files, 'file')}${old} · ` +
+                             `${plural(s.passages, 'passage')} · runs locally`;
+    showFolders(s.folders, s.files);
+    showSkipped(s.skipped);
+    if (!s.folders.length) showTab('docs');       // nothing indexed yet: start at the folder list
+  }).catch(() => { $('stats').textContent = 'index not available'; });
+}
+
+function loadDocs() {
+  return fetch('/api/documents').then(r => r.json()).then(docs => {
+    DOCS = docs;
+    const chosen = $('scope').value, groups = {};
+    docs.forEach(d => (groups[d.folder] = groups[d.folder] || []).push(d));
+    $('scope').innerHTML = '<option value="">All documents</option>' + Object.keys(groups).map(f =>
+      `<optgroup label="${esc(f)}">` + groups[f].map(d =>
+        `<option value="${esc(d.doc)}">${esc(d.doc)}</option>`).join('') + '</optgroup>').join('');
+    if ([...$('scope').options].some(o => o.value === chosen)) $('scope').value = chosen;
+    renderDocs();
+  });
+}
+loadStats().then(loadDocs);
+
+// ---------------------------------------------------------------- folders
+function showFolders(folders, files) {
+  $('foldlist').innerHTML = folders.map(f =>
+    `<li>${esc(f)} <button type="button" class="link" data-remove="${esc(f)}">Remove</button></li>`).join('');
+  $('foldscan').hidden = !folders.length;
+  $('foldstate').textContent = folders.length
+    ? `${plural(files, 'file')} indexed from ${plural(folders.length, 'folder')}`
+    : 'No folders yet. Add one to build the index.';
+}
+
+function showSkipped(rows) {
+  const whole = rows.filter(r => !r.partial).length, part = rows.length - whole;
+  $('skipbox').hidden = !rows.length;
+  if (!rows.length) return;
+  $('skipbox').open = true;
+  $('skipsum').textContent = [whole ? `${plural(whole, 'file')} skipped` : '',
+                              part ? `${part} only partly read` : ''].filter(Boolean).join(', ') +
+                             ' (not searchable until fixed)';
+  $('skiplist').innerHTML = rows.map(r =>
+    `<li><b>${esc(r.file)}</b> <span class="badge old">${r.partial ? 'partly read' : 'skipped'}</span>
+       <br>${esc(r.reason)}</li>`).join('');
+}
+
+async function updateFolders(body, message) {
+  const log = $('foldlog');
+  log.hidden = false; log.textContent = '';
+  const buttons = [$('foldadd'), $('foldscan'), ...document.querySelectorAll('[data-remove]')];
+  buttons.forEach(b => b.disabled = true);
+  $('foldstate').textContent = message;
+  let failed = '';
+  try {
+    const res = await post('/api/folders', body);
+    if (!res.ok) throw new Error((await res.json()).error || res.statusText);
+    await readLines(res, ev => {
+      if (ev.type === 'log') { log.textContent += ev.text + '\n'; log.scrollTop = log.scrollHeight; }
+      else if (ev.type === 'error') failed = ev.error;
+    });
+    if (!failed && body.add) $('folddir').value = '';
+  } catch (err) { failed = String(err.message || err); }
+  await loadStats(); await loadDocs();
+  if (failed) $('foldstate').textContent = `Update failed: ${failed}`;
+  $('foldadd').disabled = false; $('foldscan').disabled = false;
+}
+$('foldadd').addEventListener('click', () => {
+  const folder = $('folddir').value.trim();
+  if (!folder) { $('foldstate').textContent = 'Paste the full path of a folder first.'; return; }
+  updateFolders({add: folder}, 'Indexing the new folder…');
+});
+$('foldscan').addEventListener('click', () => updateFolders({}, 'Updating from the folders…'));
+$('foldlist').addEventListener('click', e => {
+  const b = e.target.closest('[data-remove]');
+  if (b && confirm(`Remove this folder from the index?\n\n${b.dataset.remove}\n\nThe files themselves are not touched.`))
+    updateFolders({remove: b.dataset.remove}, 'Removing the folder from the index…');
+});
+
+// ---------------------------------------------------------------- document list
+function renderDocs() {
+  const words = $('filter').value.toLowerCase().split(/\s+/).filter(Boolean);
+  const onlyApi = $('onlyapi').checked;
+  const shown = DOCS.filter(d => {
+    if (onlyApi && !d.has_api) return false;
+    const hay = `${d.doc} ${d.folder} ${d.summary}`.toLowerCase();
+    return words.every(w => hay.includes(w));
+  });
+  $('doccount').textContent = `${shown.length} of ${plural(DOCS.length, 'document')}`;
+  $('doclist').innerHTML = shown.map((d, i) => {
+    const old = d.files.filter(f => f.superseded).length;
+    return `<div class="doc">
+      <h3><span class="id">${esc(d.doc)}</span>
+        ${d.versions.length ? `<span class="badge">v${esc(d.versions.join(', v'))}</span>` : ''}
+        <span class="badge">${esc(d.folder)}</span>
+        ${d.has_api ? '<span class="badge api">API definitions</span>' : ''}
+        ${old ? `<span class="badge old">${plural(old, 'superseded file')}</span>` : ''}</h3>
+      <p>${esc(d.summary) || '<span class="status">No summary yet.</span>'}</p>
+      <div class="row">
+        <button class="link" data-ask="${esc(d.doc)}">Ask about this document</button>
+        <button class="link" data-files="${i}">${plural(d.files.length, 'file')}, ${plural(d.passages, 'passage')}</button>
+      </div>
+      <ul class="files" id="files-${i}" hidden>${d.files.map(f =>
+        `<li><a href="${esc(f.url)}" target="_blank" rel="noopener">${esc(f.name)}</a>
+          ${f.kind === 'api' ? '<span class="badge api">API definition</span>' : ''}
+          ${f.kind === 'table' ? '<span class="badge">spreadsheet</span>' : ''}
+          ${f.superseded ? '<span class="badge old">superseded</span>' : ''}
+          <span class="badge">${plural(f.passages, 'passage')}</span></li>`).join('')}</ul>
+    </div>`;
+  }).join('') || `<p class="status">${DOCS.length ? 'Nothing matches.' : 'Nothing is indexed yet. Add a folder above.'}</p>`;
+}
+$('filter').addEventListener('input', renderDocs);
+$('onlyapi').addEventListener('change', renderDocs);
+$('doclist').addEventListener('click', e => {
+  const ask = e.target.closest('[data-ask]'), files = e.target.closest('[data-files]');
+  if (ask) { $('scope').value = ask.dataset.ask; showTab('ask'); $('q').focus(); }
+  if (files) { const ul = $('files-' + files.dataset.files); ul.hidden = !ul.hidden; }
+});
+
+// ---------------------------------------------------------------- answer model
+// Installed models switch straight away. One that is not installed is never
+// fetched just by selecting it: the page says so and offers a Download button.
+let currentModel = '', MODELS = [];
+const modelInfo = name => MODELS.find(x => x.name === name) || {name, gb: '?', note: '', installed: true};
+
+function setModelMsg(text, needsDownload) {
+  $('modelmsg').textContent = text;
+  $('modelbar').classList.toggle('need', !!needsDownload);
+  $('dl').hidden = !needsDownload; $('dlcancel').hidden = !needsDownload;
+}
+
+function loadModels() {
+  return fetch('/api/models').then(r => r.json()).then(m => {
+    if (m.error) { setModelMsg(m.error); return; }
+    currentModel = m.current; MODELS = m.models;
+    if (!MODELS.some(x => x.name === m.current))
+      MODELS.unshift({name: m.current, gb: '?', installed: true, note: ''});
+    const opt = x => `<option value="${esc(x.name)}"${x.name === m.current ? ' selected' : ''}>` +
+      `${esc(x.name)} · ${x.installed ? 'installed' : `not installed, ${x.gb} GB download`}</option>`;
+    const inst = MODELS.filter(x => x.installed), rest = MODELS.filter(x => !x.installed);
+    $('model').innerHTML = `<optgroup label="Installed (ready to use)">${inst.map(opt).join('')}</optgroup>` +
+      (rest.length ? `<optgroup label="Not installed (needs a download)">${rest.map(opt).join('')}</optgroup>` : '');
+  }).catch(() => {});
+}
+loadModels().then(() => {
+  if (currentModel) setModelMsg(`Answers come from ${currentModel}. ${modelInfo(currentModel).note}`);
+});
+
+async function switchModel(name, download) {
+  const info = modelInfo(name);
+  $('model').disabled = true; $('go').disabled = true;
+  setModelMsg(download ? `Downloading ${name} (${info.gb} GB)…` : `Switching to ${name}…`);
+  $('dlbar').hidden = !download; $('dlbar').value = 0;
+  let ok = false;
+  try {
+    const res = await post('/api/model', {name, download});
+    await readLines(res, ev => {
+      if (ev.type === 'progress') {
+        const pct = ev.total ? Math.round(100 * (ev.completed || 0) / ev.total) : null;
+        if (pct !== null) $('dlbar').value = pct;
+        $('modelmsg').textContent = `Downloading ${name} (${info.gb} GB): ${ev.status}${pct !== null ? ` ${pct}%` : ''}`;
+      } else if (ev.type === 'done') {
+        ok = true;
+      } else if (ev.type === 'error') {
+        $('modelmsg').textContent = `Could not switch to ${name}: ${ev.error}`;
+      }
+    });
+  } catch (err) { $('modelmsg').textContent = `Could not switch model: ${err.message || err}`; }
+  $('dlbar').hidden = true;
+  await loadModels();
+  if (ok) setModelMsg(`Answers now come from ${name}. ${info.note} The index is unchanged.`);
+  $('model').disabled = false; $('go').disabled = false;
+}
+
+$('model').addEventListener('change', () => {
+  const name = $('model').value, info = modelInfo(name);
+  if (info.installed) { switchModel(name, false); return; }
+  $('dl').textContent = `Download ${name} (${info.gb} GB)`;
+  setModelMsg(`${name} is not installed. Answers still come from ${currentModel} until it is downloaded. ${info.note}`, true);
+});
+$('dl').addEventListener('click', () => switchModel($('model').value, true));
+$('dlcancel').addEventListener('click', () => {
+  $('model').value = currentModel;
+  setModelMsg(`Answers come from ${currentModel}. ${modelInfo(currentModel).note}`);
+});
+
+// ---------------------------------------------------------------- asking
+function inline(text, turnId) {
+  return esc(text)
+    .replace(/【(\d{1,2})[^】]*】/g, '[$1]')          // some models cite as 【1】
+    .replace(/`([^`\n]+)`/g, '<code>$1</code>')
+    .replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>')
+    .replace(/\[(\d{1,2})\]/g, (m, n) => `<a class="ref" data-t="${turnId}" data-n="${n}">[${n}]</a>`);
+}
+function render(text, turnId) {
+  // fenced code blocks stay verbatim; everything else gets light formatting
+  return text.split(/```[a-zA-Z0-9.+-]*\n?/).map((part, i) =>
+    i % 2 ? `<pre>${esc(part.replace(/\n$/, ''))}</pre>` : inline(part, turnId)).join('');
+}
+
+let turn = 0;
+$('form').addEventListener('submit', async e => {
+  e.preventDefault();
+  const question = $('q').value.trim();
+  if (!question) return;
+  const id = ++turn, doc = $('scope').value, old = $('old').checked;
+  $('go').disabled = true; $('hint').hidden = true;
+  const el = document.createElement('div');
+  el.className = 'turn';
+  const scope = (doc ? `Searching "${doc}" only` : 'Searching all documents') +
+                (old ? ', including superseded versions' : '');
+  el.innerHTML = `<div class="q">${esc(question)}</div><div class="scope">${esc(scope)}</div>
+    <div class="a"><span class="status">Searching…</span></div><div class="srcs"></div>`;
+  $('log').prepend(el);
+  const a = el.querySelector('.a'), srcs = el.querySelector('.srcs'), scopeEl = el.querySelector('.scope');
+  let text = '';
+  try {
+    const res = await post('/api/ask', {question, doc: doc || null, include_superseded: old});
+    if (!res.ok) throw new Error((await res.json()).error || res.statusText);
+    await readLines(res, ev => {
+      if (ev.type === 'sources') {
+        scopeEl.textContent = `${scope} · answered by ${ev.model}`;
+        a.innerHTML = ev.sources.length
+          ? `<span class="status">Reading ${plural(ev.sources.length, 'passage')} and writing the answer…</span>` : '';
+        srcs.innerHTML = (ev.sources.length ? '<p class="srcs-title">Sources</p>' : '') + ev.sources.map(s =>
+          `<details id="s${id}-${s.n}"><summary><b>[${s.n}]</b>${esc(s.cite)}
+             ${s.kind === 'api' ? '<span class="badge api">API definition</span>' : ''}</summary>
+           <div class="src">${s.kind === 'api' ? `<pre>${esc(s.text)}</pre>` : `<div class="txt">${esc(s.text)}</div>`}
+             <p><a href="${esc(s.url)}${s.page ? '#page=' + s.page : ''}" target="_blank" rel="noopener">Open file</a></p></div></details>`).join('');
+      } else if (ev.type === 'token') {
+        text += ev.text; a.innerHTML = render(text, id);
+      } else if (ev.type === 'error') {
+        a.innerHTML = render(text, id) + `<div class="status">Error: ${esc(ev.error)}</div>`;
+      }
+    });
+  } catch (err) {
+    a.innerHTML = `<span class="status">Error: ${esc(String(err.message || err))}</span>`;
+  }
+  $('go').disabled = false;
+});
+
+$('q').addEventListener('keydown', e => {
+  if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); $('form').requestSubmit(); }
+});
+
+// clicking a citation opens the passage it refers to
+$('log').addEventListener('click', e => {
+  const ref = e.target.closest('.ref');
+  if (!ref) return;
+  const d = $(`s${ref.dataset.t}-${ref.dataset.n}`);
+  if (!d) return;
+  d.open = true; d.classList.add('hl');
+  d.scrollIntoView({behavior: 'smooth', block: 'center'});
+  setTimeout(() => d.classList.remove('hl'), 1800);
+});
+</script>
+</body>
+</html>

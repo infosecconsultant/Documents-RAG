@@ -1,0 +1,190 @@
+"""The local web site: one page and a small JSON API. Listens on localhost only."""
+from __future__ import annotations
+
+import json
+import queue
+import threading
+from pathlib import Path
+
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from pydantic import BaseModel
+
+from . import config, folders, index, llm, rag, versions
+
+app = FastAPI(title=config.APP_NAME)
+STATIC = Path(__file__).parent / "static"
+
+
+class Ask(BaseModel):
+    question: str
+    doc: str | None = None
+    k: int = config.TOP_K
+    include_superseded: bool = False
+
+
+class Folders(BaseModel):
+    add: str = ""        # folder to add
+    remove: str = ""     # folder to remove
+
+
+class Model(BaseModel):
+    name: str
+    download: bool = False
+
+
+def ndjson(events) -> StreamingResponse:
+    return StreamingResponse((json.dumps(e) + "\n" for e in events), media_type="application/x-ndjson")
+
+
+@app.get("/")
+def home():
+    return FileResponse(STATIC / "index.html", headers={"Cache-Control": "no-store"})
+
+
+@app.get("/icon.ico")
+def icon():
+    return FileResponse(STATIC / "icon.ico", media_type="image/x-icon")
+
+
+@app.get("/api/stats")
+def stats():
+    return {**index.stats(), "chat_model": config.chat_model(), "embed_model": config.EMBED_MODEL,
+            "app_name": config.APP_NAME}
+
+
+@app.get("/api/documents")
+def documents():
+    """Every document with its one-sentence summary and the files indexed for it."""
+    db = index.connect()
+    summaries = {r["doc"]: dict(r) for r in db.execute("SELECT * FROM summaries")}
+    folder_names = folders.labels()
+    docs: dict[str, dict] = {}
+    rows = db.execute(
+        "SELECT f.id, f.doc, f.version, f.name, f.title, f.superseded, f.kind, f.source, "
+        "COUNT(c.id) passages FROM files f JOIN chunks c ON c.file_id=f.id GROUP BY f.id ORDER BY f.doc")
+    for r in rows:
+        d = docs.setdefault(r["doc"], {
+            "doc": r["doc"],
+            "folder": folder_names.get(folders.id_of(r["source"]), ""),
+            "summary": summaries.get(r["doc"], {}).get("summary", ""),
+            "passages": 0, "files": []})
+        d["passages"] += r["passages"]
+        d["files"].append({"name": r["name"], "version": r["version"], "kind": r["kind"],
+                           "superseded": r["superseded"], "passages": r["passages"],
+                           "url": f"/api/file/{r['id']}"})
+    db.close()
+    out = sorted(docs.values(), key=lambda d: (d["folder"].lower(), d["doc"].lower()))
+    for d in out:
+        d["files"].sort(key=lambda f: (f["superseded"], [-n for n in versions.key(f["version"])],
+                                       f["kind"] != "text", f["name"]))
+        newest = [f["version"] for f in d["files"] if not f["superseded"] and f["version"]]
+        d["versions"] = sorted(set(newest), key=versions.key, reverse=True)
+        d["has_api"] = any(f["kind"] == "api" for f in d["files"])
+    return out
+
+
+@app.get("/api/file/{file_id}")
+def open_file(file_id: int):
+    """Open an indexed file from a citation. Serves nothing outside the configured folders."""
+    db = index.connect()
+    row = db.execute("SELECT source FROM files WHERE id=?", (file_id,)).fetchone()
+    db.close()
+    path = folders.resolve(row["source"]) if row else None
+    if not path or not path.is_file():
+        raise HTTPException(404, "That file is no longer in one of the folders")
+    return FileResponse(path, filename=path.name, content_disposition_type="inline")
+
+
+@app.post("/api/folders")
+def update_folders(body: Folders):
+    """Add or remove a folder (or neither, to re-scan) and update the index; streams progress."""
+    try:
+        if body.remove:
+            folders.remove(body.remove)
+        if body.add:
+            folders.add(body.add)
+    except ValueError as err:
+        return JSONResponse({"error": str(err)}, status_code=400)
+
+    lines: queue.Queue = queue.Queue()
+
+    def work():
+        try:
+            index.build(log=lambda m: lines.put({"type": "log", "text": str(m)}))
+            lines.put({"type": "done"})
+        except Exception as err:
+            lines.put({"type": "error", "error": str(err)})
+        lines.put(None)
+
+    threading.Thread(target=work, daemon=True).start()
+    return ndjson(iter(lines.get, None))
+
+
+@app.get("/api/models")
+def models():
+    """Installed answer models, plus suggestions for a machine with two 24 GB GPUs."""
+    try:
+        installed = {m["name"]: m for m in llm.installed()}
+    except Exception as err:
+        return JSONResponse({"error": f"Ollama is not reachable: {err}"}, status_code=503)
+    out = [{**rec, "installed": rec["name"] in installed} for rec in llm.RECOMMENDED]
+    listed = {m["name"] for m in out}
+    for name, m in sorted(installed.items()):
+        if name in listed or "embed" in name or name.startswith(("bge-", "nomic-", "mxbai-")):
+            continue
+        if "completion" in llm.capabilities(name):
+            out.append({"name": name, "gb": round(m.get("size", 0) / 1e9),
+                        "note": "Installed on this machine.", "installed": True})
+    return {"current": config.chat_model(), "models": out}
+
+
+@app.post("/api/model")
+def set_model(body: Model):
+    """Switch the answer model; streams progress.
+
+    A model that is not installed is only fetched when the request says
+    download=true, which the page sends from its Download button.
+    """
+    name = body.name.strip()
+
+    def events():
+        try:
+            if not llm.has_model(name):
+                if not body.download:
+                    yield {"type": "error", "error": f"{name} is not installed. "
+                           "Use the Download button to fetch it first."}
+                    return
+                for ev in llm.pull(name):
+                    yield {"type": "progress", "status": ev.get("status", ""),
+                           "completed": ev.get("completed"), "total": ev.get("total")}
+            config.save_setting("chat_model", name)
+            yield {"type": "done", "model": name}
+        except Exception as err:
+            yield {"type": "error", "error": str(err)}
+
+    return ndjson(events())
+
+
+@app.post("/api/ask")
+def ask(body: Ask):
+    """Streams one 'sources' event, then 'token' events, then 'done'."""
+    try:
+        hits = rag.search(body.question, k=max(1, min(body.k, 20)), doc=body.doc or None,
+                          include_superseded=body.include_superseded)
+    except Exception as err:
+        return JSONResponse({"error": str(err)}, status_code=500)
+
+    def events():
+        yield {"type": "sources", "model": config.chat_model(), "sources": [
+            {"n": i, "cite": rag.cite(h), "url": f"/api/file/{h['file_id']}", "page": h["page"],
+             "text": h["text"], "kind": h["kind"], "superseded": bool(h["superseded"])}
+            for i, h in enumerate(hits, 1)]}
+        try:
+            for piece in rag.answer(body.question, hits):
+                yield {"type": "token", "text": piece}
+        except Exception as err:
+            yield {"type": "error", "error": str(err)}
+        yield {"type": "done"}
+
+    return ndjson(events())
