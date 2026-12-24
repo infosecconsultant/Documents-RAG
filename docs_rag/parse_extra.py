@@ -316,6 +316,103 @@ def parse_text(data: bytes) -> list[Block]:
     return [Block(p.strip(), "") for p in re.split(r"\n\s*\n", decode(data)) if p.strip()]
 
 
+MD_HEADING_RE = re.compile(r"^ {0,3}#{1,6}[ \t]+(.+?)[ \t]*#*[ \t]*$")
+MD_FENCE_RE = re.compile(r"^ {0,3}(```|~~~)")
+MD_RULE_RE = re.compile(r"^ {0,3}(=+|-+)[ \t]*$")
+RST_LINE_RE = re.compile(r"^([=\-~^\"'`#*+.:_])\1{2,}[ \t]*$")
+
+
+def _heading_text(text: str) -> str:
+    """A heading as plain words: no emphasis marks, links reduced to their text."""
+    text = re.sub(r"!?\[([^\]]*)\]\([^)]*\)", r"\1", text)
+    return " ".join(re.sub(r"[*`]+|(?<!\w)_+|_+(?!\w)", "", text).split())[:120]
+
+
+def parse_markdown(data: bytes) -> list[Block]:
+    """One block per paragraph, under the heading it sits below.
+
+    Both heading styles are read: "## Title", and a title underlined with ===
+    or ---. A "#" inside a fenced code block is a comment, not a heading.
+    """
+    lines = decode(data).replace("\r\n", "\n").split("\n")
+    if lines and lines[0].strip() == "---":                 # front matter: settings, not content
+        for i in range(1, min(len(lines), 200)):
+            if lines[i].strip() in ("---", "..."):
+                lines = lines[i + 1:]
+                break
+    blocks: list[Block] = []
+    section, para, fence = "", [], None
+
+    def flush():
+        text = "\n".join(para).strip()
+        para.clear()
+        if text:
+            blocks.append(Block(text, section))
+
+    for line in lines:
+        mark = MD_FENCE_RE.match(line)
+        if mark and fence in (None, mark.group(1)):
+            fence = mark.group(1) if fence is None else None
+            para.append(line)
+            continue
+        if fence is not None:
+            para.append(line)
+            continue
+        heading = MD_HEADING_RE.match(line)
+        if heading:
+            flush()
+            section = _heading_text(heading.group(1))
+            continue
+        rule = MD_RULE_RE.match(line)
+        if rule and len(para) == 1 and (rule.group(1)[0] == "=" or len(rule.group(1)) >= 2):
+            section = _heading_text(para[0])                # the line above was a title
+            para.clear()
+            continue
+        if rule and rule.group(1)[0] == "-" and len(rule.group(1)) >= 3:
+            flush()                                         # a horizontal rule
+            continue
+        if not line.strip():
+            flush()
+            continue
+        para.append(line)
+    flush()
+    return blocks
+
+
+def parse_rst(data: bytes) -> list[Block]:
+    """One block per paragraph, under its heading: a title line with a row of
+    punctuation beneath it at least as long as the title."""
+    lines = decode(data).replace("\r\n", "\n").split("\n")
+    blocks: list[Block] = []
+    section, para = "", []
+
+    def flush():
+        text = "\n".join(para).strip()
+        para.clear()
+        if text:
+            blocks.append(Block(text, section))
+
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        below = lines[i + 1] if i + 1 < len(lines) else ""
+        if (line.strip() and not RST_LINE_RE.match(line) and RST_LINE_RE.match(below)
+                and len(below.rstrip()) >= len(line.rstrip()) and not para):
+            section = _heading_text(line)
+            i += 2
+            continue
+        if RST_LINE_RE.match(line) and not para:
+            i += 1                                          # the row above a title, or a divider
+            continue
+        if not line.strip():
+            flush()
+        else:
+            para.append(line)
+        i += 1
+    flush()
+    return blocks
+
+
 def parse(ext: str, data: bytes) -> tuple[str, list[Block], str]:
     """Return (kind, blocks, problem).
 
@@ -336,6 +433,10 @@ def parse(ext: str, data: bytes) -> tuple[str, list[Block], str]:
         return "text", parse_pptx(data), ""
     if ext in (".html", ".htm"):
         return "text", parse_html(data), ""
+    if ext == ".md":
+        return "text", parse_markdown(data), ""
+    if ext == ".rst":
+        return "text", parse_rst(data), ""
     if ext in TEXT_EXT:
         return "text", parse_text(data), ""
     return "text", [], ""

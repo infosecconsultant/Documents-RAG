@@ -17,7 +17,21 @@ Rules:
 definition of the message or type, and show the relevant lines in a code block when asked about structure.
 - Excerpts marked SUPERSEDED come from an older version of a document: say so whenever you rely on one.
 - If the excerpts do not contain the answer, say so plainly and mention what they do cover. Never fill gaps from memory.
+- Earlier turns of the conversation are only there so you know what the user is referring to. The excerpts they \
+were answered from are gone: answer from, and cite, the excerpts given with the current question.
 - Be concise. Use short paragraphs or bullet lists, never tables. Do not add a list of sources at the end."""
+
+CONDENSE_SYSTEM = """You rewrite a follow-up question so that it can be understood without the conversation before it.
+
+Use the conversation only to fill in what the follow-up leaves out: what "it", "that" or "the second one" \
+refers to, or the subject of a question such as "and the warranty?". Keep the user's own wording and language \
+otherwise. If the question already stands on its own, repeat it unchanged. Reply with the question only: no \
+explanation and no quotation marks."""
+
+# How much of a conversation is carried into the next question.
+MAX_TURNS = 3
+MAX_QUESTION_CHARS = 600
+MAX_ANSWER_CHARS = 1500
 
 # With no document chosen, the first passages picked come from different files:
 # at most this many from any one, so a single long file cannot crowd out
@@ -133,6 +147,42 @@ def search(question: str, k: int = config.TOP_K, doc: str | None = None,
     return [{**rows[c], "score": round(fused[c], 5)} for c in best]
 
 
+def trim_history(history: list[dict] | None) -> list[dict]:
+    """The last few turns, cut to size, with the citation marks taken out.
+
+    The marks point at excerpts of an earlier question; left in, the model
+    copies them into the new answer, where they point at something else.
+    """
+    turns = []
+    for turn in (history or [])[-MAX_TURNS:]:
+        question = " ".join(str(turn.get("question") or "").split())[:MAX_QUESTION_CHARS]
+        reply = re.sub(r"\s*(?:\[\d{1,2}\]|【\d{1,2}[^】]*】)", "", str(turn.get("answer") or ""))
+        if question:
+            turns.append({"question": question, "answer": reply.strip()[:MAX_ANSWER_CHARS]})
+    return turns
+
+
+def standalone_question(question: str, history: list[dict] | None, model: str | None = None) -> str:
+    """Turn a follow-up ("and how long does it last?") into a question that can be searched for.
+
+    The search knows nothing of the conversation, so the answer model is asked
+    to spell out what the follow-up refers to. Without earlier turns, or if
+    the model cannot be reached, the question is used as it is.
+    """
+    history = trim_history(history)
+    if not history:
+        return question
+    talk = "\n\n".join(f"User: {t['question']}\nAssistant: {t['answer'][:600]}" for t in history)
+    try:
+        text = llm.chat([{"role": "system", "content": CONDENSE_SYSTEM},
+                         {"role": "user", "content": f"Conversation so far:\n\n{talk}\n\n"
+                                                     f"Follow-up question: {question}\n\nRewritten question:"}], model)
+    except Exception:
+        return question
+    text = " ".join(text.split()).strip("\"'“” ")
+    return text if 0 < len(text) <= MAX_QUESTION_CHARS else question
+
+
 def cite(hit: dict) -> str:
     """'Manuals/Espresso Manual v2.0.docx, § 2 Fault codes, p. 4'"""
     parts = [hit["name"]]
@@ -153,11 +203,20 @@ def build_prompt(question: str, hits: list[dict]) -> str:
     return f"Excerpts:\n\n{excerpts}\n\nQuestion: {question}"
 
 
-def answer(question: str, hits: list[dict], model: str | None = None) -> Iterator[str]:
-    """Stream the answer text from the local model."""
+def answer(question: str, hits: list[dict], model: str | None = None,
+           history: list[dict] | None = None) -> Iterator[str]:
+    """Stream the answer text from the local model.
+
+    history is the conversation so far, [{"question", "answer"}, ...], oldest
+    first. It lets the model understand a follow-up; the facts still have to
+    come from the excerpts.
+    """
     if not hits:
         yield "Nothing relevant was found in the indexed documents."
         return
-    yield from llm.chat_stream(
-        [{"role": "system", "content": SYSTEM},
-         {"role": "user", "content": build_prompt(question, hits)}], model)
+    messages = [{"role": "system", "content": SYSTEM}]
+    for turn in trim_history(history):
+        messages.append({"role": "user", "content": turn["question"]})
+        messages.append({"role": "assistant", "content": turn["answer"]})
+    messages.append({"role": "user", "content": build_prompt(question, hits)})
+    yield from llm.chat_stream(messages, model)

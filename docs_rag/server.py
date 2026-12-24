@@ -53,11 +53,17 @@ class LocalOnly:
 app.add_middleware(LocalOnly)
 
 
+class Turn(BaseModel):
+    question: str
+    answer: str = ""
+
+
 class Ask(BaseModel):
     question: str
     doc: str | None = None
     k: int = config.TOP_K
     include_superseded: bool = False
+    history: list[Turn] = []     # the conversation so far, oldest first, when this is a follow-up
 
 
 class Folders(BaseModel):
@@ -212,20 +218,27 @@ def set_model(body: Model):
 
 @app.post("/api/ask")
 def ask(body: Ask):
-    """Streams one 'sources' event, then 'token' events, then 'done'."""
+    """Streams one 'sources' event, then 'token' events, then 'done'.
+
+    A follow-up question is first rewritten to stand on its own, and that is
+    what is searched for; the 'sources' event says what it became.
+    """
+    history = rag.trim_history([t.model_dump() for t in body.history])
     try:
-        hits = rag.search(body.question, k=max(1, min(body.k, 20)), doc=body.doc or None,
+        query = rag.standalone_question(body.question, history)
+        hits = rag.search(query, k=max(1, min(body.k, 20)), doc=body.doc or None,
                           include_superseded=body.include_superseded)
     except Exception as err:
         return JSONResponse({"error": str(err)}, status_code=500)
 
     def events():
-        yield {"type": "sources", "model": config.chat_model(), "sources": [
+        yield {"type": "sources", "model": config.chat_model(),
+               "query": query if query != body.question else None, "sources": [
             {"n": i, "cite": rag.cite(h), "url": f"/api/file/{h['file_id']}", "page": h["page"],
              "text": h["text"], "kind": h["kind"], "superseded": bool(h["superseded"])}
             for i, h in enumerate(hits, 1)]}
         try:
-            for piece in rag.answer(body.question, hits):
+            for piece in rag.answer(body.question, hits, history=history):
                 yield {"type": "token", "text": piece}
         except Exception as err:
             yield {"type": "error", "error": str(err)}

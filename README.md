@@ -25,6 +25,26 @@ when it isn't installed (about 1 GB), the embedding model (`bge-m3`, 1.2 GB) and
 
 If there is no exe in the folder yet, build it with `.\build_exe.ps1` (see the end of this file).
 
+## Follow-up questions
+
+The page remembers the conversation, so the next question can build on the last answer:
+"What does the manual say about the warranty?" and then "And how do I claim on it?".
+
+A follow-up is not searched for as typed, because "it" means nothing to a search. The answer
+model first rewrites it into a question that stands on its own, and that is what gets searched.
+The line under your question shows what it became ("follow-up, searched as ..."), so you can see
+when the rewrite went wrong. The answer is then written from the new passages, with the last
+three questions and answers as context.
+
+This costs one extra, short call to the answer model per follow-up. The first question of a
+conversation is searched exactly as typed.
+
+**Start a new conversation** drops the context. Do that when you change subject: a new topic asked
+as a follow-up can be bent towards the old one. The conversation lives in the page only. It is not
+saved anywhere, and reloading the page clears it.
+
+The command line's `ask` answers one question at a time, without follow-ups.
+
 ## Keeping it up to date
 
 The index does not watch the folders. When you add, edit or delete files, press
@@ -43,7 +63,7 @@ One folder can't sit inside another that's already listed. Add the parent or the
 | PDF | Text and tables, with page numbers in the citations. |
 | Word (`.docx`) | Split by heading. |
 | PowerPoint (`.pptx`), Excel (`.xlsx`), CSV | Slide text; spreadsheet rows as "column: value". CSV can be separated by commas, semicolons, tabs or bars. |
-| HTML, Markdown, plain text, RST | |
+| HTML, Markdown, plain text, RST | HTML, Markdown and RST are split by their headings, so a citation names the section. |
 | ASN.1, WSDL, XSD, OpenAPI (YAML or JSON) | Split per definition, so you can ask what a message or endpoint looks like. |
 | ZIP | Anything above, found inside. |
 

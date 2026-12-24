@@ -68,6 +68,7 @@
   .link:hover { text-decoration: underline; }
   button:disabled { opacity: .5; cursor: default; }
   .turn { margin-top: 28px; }
+  .newtopic { margin-top: 28px; font-size: 12.5px; color: var(--muted); text-align: center; }
   .q { font-weight: 600; font-size: 17px; margin-bottom: 4px; letter-spacing: -.005em; }
   .scope { font-size: 12.5px; color: var(--muted); margin-bottom: 8px; }
   .a { background: var(--panel); border: 1px solid var(--line); border-radius: 14px;
@@ -151,6 +152,8 @@
     </form>
     <p class="hint" id="hint">Answers cite the passages they were taken from. Click a citation such as
        <span class="ref">[1]</span> to read the source.</p>
+    <p class="hint" id="thread" hidden>Your next question can follow on from the last answer.
+       <button type="button" class="link" id="fresh">Start a new conversation</button></p>
     <div id="log"></div>
   </section>
 
@@ -415,6 +418,16 @@ function render(text, turnId) {
     i % 2 ? `<pre>${esc(part.replace(/\n$/, ''))}</pre>` : inline(part, turnId)).join('');
 }
 
+// The conversation so far, oldest first, so that a follow-up ("and the warranty?")
+// can be understood. The server uses the last few turns.
+let HISTORY = [];
+$('fresh').addEventListener('click', () => {
+  HISTORY = []; $('thread').hidden = true;
+  const mark = document.createElement('div');
+  mark.className = 'newtopic'; mark.textContent = 'New conversation';
+  $('log').prepend(mark); $('q').focus();
+});
+
 let turn = 0;
 $('form').addEventListener('submit', async e => {
   e.preventDefault();
@@ -430,13 +443,15 @@ $('form').addEventListener('submit', async e => {
     <div class="a"><span class="status">Searching…</span></div><div class="srcs"></div>`;
   $('log').prepend(el);
   const a = el.querySelector('.a'), srcs = el.querySelector('.srcs'), scopeEl = el.querySelector('.scope');
-  let text = '';
+  let text = '', failed = false;
   try {
-    const res = await post('/api/ask', {question, doc: doc || null, include_superseded: old});
+    const res = await post('/api/ask', {question, doc: doc || null, include_superseded: old,
+                                        history: HISTORY.slice(-3)});
     if (!res.ok) throw new Error((await res.json()).error || res.statusText);
     await readLines(res, ev => {
       if (ev.type === 'sources') {
-        scopeEl.textContent = `${scope} · answered by ${ev.model}`;
+        scopeEl.textContent = scope + (ev.query ? ` · follow-up, searched as “${ev.query}”` : '') +
+                              ` · answered by ${ev.model}`;
         a.innerHTML = ev.sources.length
           ? `<span class="status">Reading ${plural(ev.sources.length, 'passage')} and writing the answer…</span>` : '';
         srcs.innerHTML = (ev.sources.length ? '<p class="srcs-title">Sources</p>' : '') + ev.sources.map(s =>
@@ -447,11 +462,17 @@ $('form').addEventListener('submit', async e => {
       } else if (ev.type === 'token') {
         text += ev.text; a.innerHTML = render(text, id);
       } else if (ev.type === 'error') {
+        failed = true;
         a.innerHTML = render(text, id) + `<div class="status">Error: ${esc(ev.error)}</div>`;
       }
     });
   } catch (err) {
+    failed = true;
     a.innerHTML = `<span class="status">Error: ${esc(String(err.message || err))}</span>`;
+  }
+  if (!failed && text.trim()) {
+    HISTORY.push({question, answer: text}); $('thread').hidden = false;
+    $('q').value = '';                 // ready for the next question; kept if this one failed
   }
   $('go').disabled = false;
 });

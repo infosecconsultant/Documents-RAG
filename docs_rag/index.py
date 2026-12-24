@@ -50,7 +50,7 @@ CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
 # Raise this when files are read or split differently, so that an index built
 # by an older version is read again in full on the next update. Without it the
 # old passages would stay until each file happened to change.
-INDEX_VERSION = 2
+INDEX_VERSION = 3
 
 
 def connect() -> sqlite3.Connection:
