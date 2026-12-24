@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import sys
 
+import httpx
 import typer
 from rich.console import Console
 from rich.live import Live
@@ -126,9 +127,38 @@ def models(use: str = typer.Option(None, help="Switch the answer model (download
 def serve(port: int = config.PORT, host: str = "127.0.0.1"):
     """Start the web page without the launcher window."""
     import uvicorn
+    if host not in config.LOCAL_HOSTS:
+        log(f"Listening on {host}: the page has no login, so anyone who can reach this machine "
+            "on the network can search and open the indexed files.")
+        if host in ("0.0.0.0", "::"):
+            log("Other machines are only answered under names listed in DOCS_RAG_ALLOWED_HOSTS "
+                "(this machine's name or address, comma separated).")
+        else:
+            config.EXTRA_HOSTS.add(host.lower())
     log(f"{config.APP_NAME} running at http://{host}:{port}")
     uvicorn.run("docs_rag.server:app", host=host, port=port, log_level="warning")
 
 
+def main():
+    """Run the command line, turning the expected failures into one line instead of a traceback."""
+    try:
+        app()
+    except httpx.HTTPStatusError as err:
+        log(f"Ollama refused the request: {err}")
+        raise SystemExit(1)
+    except httpx.HTTPError as err:
+        log(f"Ollama did not answer at {config.OLLAMA} ({err.__class__.__name__}). "
+            "Start it with `ollama serve`, or open the Ollama app, and try again.")
+        raise SystemExit(1)
+    except RuntimeError as err:
+        # Raised on purpose with a message for the user: nothing indexed yet,
+        # an update already running, an error reported by Ollama.
+        from . import index
+        if type(err) not in (RuntimeError, index.Busy):
+            raise
+        log(str(err))
+        raise SystemExit(1)
+
+
 if __name__ == "__main__":
-    app()
+    main()

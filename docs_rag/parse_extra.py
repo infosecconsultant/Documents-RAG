@@ -22,7 +22,18 @@ MAX_ROWS = 20000
 
 
 def decode(data: bytes) -> str:
-    for enc in ("utf-8-sig", "utf-16", "cp1252"):
+    # UTF-16 only when the file says so (a byte-order mark) or plainly is (every
+    # other byte is zero). Almost any even number of bytes decodes as UTF-16
+    # without an error, so trying it blind turns Windows-1252 text into nonsense.
+    encodings = ["utf-8-sig", "cp1252", "latin-1"]
+    sample = data[:4000]
+    if data[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        encodings.insert(0, "utf-16")
+    elif len(sample) >= 8 and sample[1::2].count(0) > len(sample) * 0.3:
+        encodings.insert(0, "utf-16-le")
+    elif len(sample) >= 8 and sample[0::2].count(0) > len(sample) * 0.3:
+        encodings.insert(0, "utf-16-be")
+    for enc in encodings:
         try:
             return data.decode(enc)
         except UnicodeError:
@@ -173,11 +184,14 @@ def _generic_yaml(text: str) -> list[Block]:
 
 # ---------------------------------------------------------------- tables / slides / text
 
-def _rows_to_blocks(title: str, rows) -> list[Block]:
+def _rows_to_blocks(title: str, rows) -> tuple[list[Block], bool]:
+    """Return (blocks, cut short?): only the first MAX_ROWS rows are read."""
     blocks: list[Block] = []
     header: list[str] = []
+    cut = False
     for n, row in enumerate(rows):
         if n >= MAX_ROWS:
+            cut = True
             break
         cells = ["" if c is None else " ".join(str(c).split()) for c in row]
         if not any(cells):
@@ -189,21 +203,37 @@ def _rows_to_blocks(title: str, rows) -> list[Block]:
         pairs += [c for c in cells[len(header):] if c]
         if pairs:
             blocks.append(Block(" | ".join(pairs), title))
-    return blocks
+    return blocks, cut
 
 
-def parse_xlsx(data: bytes) -> list[Block]:
+def parse_xlsx(data: bytes) -> tuple[list[Block], str]:
     import openpyxl
     wb = openpyxl.load_workbook(io.BytesIO(data), read_only=True, data_only=True)
     blocks: list[Block] = []
+    long_sheets = []
     for ws in wb.worksheets:
-        blocks += _rows_to_blocks(f"Sheet: {ws.title}", ws.iter_rows(values_only=True))
+        found, cut = _rows_to_blocks(f"Sheet: {ws.title}", ws.iter_rows(values_only=True))
+        blocks += found
+        if cut:
+            long_sheets.append(ws.title)
     wb.close()
-    return blocks
+    problem = (f"Only the first {MAX_ROWS:,} rows were read from: {', '.join(long_sheets)}."
+               if long_sheets else "")
+    return blocks, problem
 
 
-def parse_csv(data: bytes) -> list[Block]:
-    return _rows_to_blocks("", csv.reader(io.StringIO(decode(data))))
+def _csv_delimiter(text: str) -> str:
+    """Comma, semicolon, tab or bar: whichever the first line uses most."""
+    first = next((line for line in text.splitlines() if line.strip()), "")
+    counts = {d: first.count(d) for d in ",;\t|"}
+    best = max(counts, key=counts.get)
+    return best if counts[best] else ","
+
+
+def parse_csv(data: bytes) -> tuple[list[Block], str]:
+    text = decode(data)
+    blocks, cut = _rows_to_blocks("", csv.reader(io.StringIO(text), delimiter=_csv_delimiter(text)))
+    return blocks, f"Only the first {MAX_ROWS:,} rows were read." if cut else ""
 
 
 def parse_pptx(data: bytes) -> list[Block]:
@@ -214,16 +244,22 @@ def parse_pptx(data: bytes) -> list[Block]:
         if slide.shapes.title is not None and slide.shapes.title.has_text_frame:
             title = " ".join(slide.shapes.title.text_frame.text.split())
         section = f"Slide {n}" + (f": {title}" if title else "")
-        for shape in slide.shapes:
-            if shape.has_text_frame:
-                text = "\n".join(p.text for p in shape.text_frame.paragraphs if p.text.strip())
-                if text.strip() and text.strip() != title:
-                    blocks.append(Block(text.strip(), section))
-            if getattr(shape, "has_table", False) and shape.has_table:
-                for row in shape.table.rows:
-                    cells = [" ".join(c.text.split()) for c in row.cells]
-                    if any(cells):
-                        blocks.append(Block(" | ".join(cells), section))
+
+        def read(shapes):
+            for shape in shapes:
+                if hasattr(shape, "shapes"):          # a group: its text is in the shapes inside it
+                    read(shape.shapes)
+                    continue
+                if shape.has_text_frame:
+                    text = "\n".join(p.text for p in shape.text_frame.paragraphs if p.text.strip())
+                    if text.strip() and text.strip() != title:
+                        blocks.append(Block(text.strip(), section))
+                if getattr(shape, "has_table", False) and shape.has_table:
+                    for row in shape.table.rows:
+                        cells = [" ".join(c.text.split()) for c in row.cells]
+                        if any(cells):
+                            blocks.append(Block(" | ".join(cells), section))
+        read(slide.shapes)
     return blocks
 
 
@@ -280,22 +316,26 @@ def parse_text(data: bytes) -> list[Block]:
     return [Block(p.strip(), "") for p in re.split(r"\n\s*\n", decode(data)) if p.strip()]
 
 
-def parse(ext: str, data: bytes) -> tuple[str, list[Block]]:
-    """Return (kind, blocks); kind is 'api', 'table' or 'text'."""
+def parse(ext: str, data: bytes) -> tuple[str, list[Block], str]:
+    """Return (kind, blocks, problem).
+
+    kind is 'api', 'table' or 'text'. problem is empty, or says what part of
+    the file was left out.
+    """
     if ext in (".asn", ".asn1"):
-        return "api", parse_asn1(data)
+        return "api", parse_asn1(data), ""
     if ext in (".wsdl", ".xsd"):
-        return "api", parse_xml_api(data)
+        return "api", parse_xml_api(data), ""
     if ext in (".yaml", ".yml", ".json"):
-        return "api", parse_openapi(data)
+        return "api", parse_openapi(data), ""
     if ext == ".xlsx":
-        return "table", parse_xlsx(data)
+        return ("table", *parse_xlsx(data))
     if ext == ".csv":
-        return "table", parse_csv(data)
+        return ("table", *parse_csv(data))
     if ext == ".pptx":
-        return "text", parse_pptx(data)
+        return "text", parse_pptx(data), ""
     if ext in (".html", ".htm"):
-        return "text", parse_html(data)
+        return "text", parse_html(data), ""
     if ext in TEXT_EXT:
-        return "text", parse_text(data)
-    return "text", []
+        return "text", parse_text(data), ""
+    return "text", [], ""

@@ -47,6 +47,12 @@ CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
 """
 
 
+# Raise this when files are read or split differently, so that an index built
+# by an older version is read again in full on the next update. Without it the
+# old passages would stay until each file happened to change.
+INDEX_VERSION = 2
+
+
 def connect() -> sqlite3.Connection:
     config.DATA.mkdir(parents=True, exist_ok=True)
     db = sqlite3.connect(config.DB, timeout=60)
@@ -57,17 +63,27 @@ def connect() -> sqlite3.Connection:
 
 # ---------------------------------------------------------------- chunking
 
+MIN_WORDS = 3       # a section shorter than this is a stray fragment, not content
+
+
 def chunk_blocks(blocks: list[parse.Block]) -> list[dict]:
     """Pack consecutive blocks of one section into passages of about CHUNK_WORDS words."""
     chunks: list[dict] = []
     words: list[str] = []
     section, page = "", None
+    fresh = 0           # words added since the last passage was cut
+    carried = False     # the passage opens with words repeated from the one before
 
     def flush(carry: bool):
-        nonlocal words
-        if len(words) >= 12 or (words and not chunks):
+        nonlocal words, fresh, carried
+        real = sum(1 for w in words if w != "\n")
+        # A passage needs something new in it: the words carried over from the
+        # previous one do not make a passage on their own. A short section (a
+        # slide, a one-line answer in an FAQ) is content and is kept.
+        if fresh and (carried or real >= MIN_WORDS or not chunks):
             chunks.append({"section": section, "page": page, "text": " ".join(words)})
         words = words[-config.CHUNK_OVERLAP:] if carry else []
+        fresh, carried = 0, carry
 
     for b in blocks:
         if b.section != section:
@@ -77,6 +93,7 @@ def chunk_blocks(blocks: list[parse.Block]) -> list[dict]:
             page = b.page
         for w in b.text.split():
             words.append(w if len(w) <= 200 else w[:200])   # hex dumps, base64
+            fresh += 1
             if len(words) >= config.CHUNK_WORDS:
                 flush(carry=True)
                 page = b.page
@@ -183,25 +200,67 @@ def remove_file(db: sqlite3.Connection, source: str) -> None:
     db.execute("DELETE FROM summaries WHERE doc=?", (base["doc"],))     # rewritten on the next pass
 
 
+def rename_doc(db: sqlite3.Connection, source: str, doc: str) -> None:
+    """Give a file a new document name without reading or embedding it again.
+
+    The keyword index stores the document name with every passage, so each
+    row is taken out under the old name and put back under the new one.
+    """
+    base = db.execute("SELECT doc, title FROM files WHERE key=?", (source,)).fetchone()
+    if not base or base["doc"] == doc:
+        return
+    old, new = f"{base['doc']} {base['title']}", f"{doc} {base['title']}"
+    for f in db.execute("SELECT id, kind FROM files WHERE source=?", (source,)).fetchall():
+        for c in db.execute("SELECT id, section, text FROM chunks WHERE file_id=?", (f["id"],)).fetchall():
+            text = _fts_text(c["text"], c["section"], f["kind"])
+            db.execute("INSERT INTO chunks_fts(chunks_fts,rowid,text,section,doc) VALUES('delete',?,?,?,?)",
+                       (c["id"], text, c["section"], old))
+            db.execute("INSERT INTO chunks_fts(rowid,text,section,doc) VALUES(?,?,?,?)",
+                       (c["id"], text, c["section"], new))
+    db.execute("UPDATE files SET doc=? WHERE source=?", (doc, source))
+    db.execute("DELETE FROM summaries WHERE doc IN (?,?)", (base["doc"], doc))    # rewritten on the next pass
+
+
 def ingest(log=print) -> int:
     """Bring the files table in line with the folders: drop stale files, read new ones."""
     db = connect()
     signature = "SELECT GROUP_CONCAT(id || ':' || superseded) FROM (SELECT id, superseded FROM files ORDER BY id)"
     before = db.execute(signature).fetchone()[0]
 
+    stored = db.execute("SELECT value FROM meta WHERE key='index_version'").fetchone()
+    if (stored["value"] if stored else "1") != str(INDEX_VERSION):
+        if db.execute("SELECT 1 FROM files LIMIT 1").fetchone():
+            log("This version reads files differently from the one that built the index. "
+                "Every file is read again, once.")
+            for table in ("chunks", "files", "summaries", "skipped"):
+                db.execute(f"DELETE FROM {table}")
+            db.execute("INSERT INTO chunks_fts(chunks_fts) VALUES('delete-all')")
+        db.execute("INSERT OR REPLACE INTO meta VALUES('index_version',?)", (str(INDEX_VERSION),))
+        db.commit()
+
     entries, unsupported = folders.scan(log)
     db.execute("DELETE FROM skipped WHERE source IS NULL")       # recomputed on every scan
     db.executemany("INSERT INTO skipped(file,reason) VALUES(?,?)", unsupported)
 
     # Files that were edited, moved or deleted leave the index first.
-    stamps = {e["key"]: e["stamp"] for e in entries}
+    by_key = {e["key"]: e for e in entries}
     gone = 0
-    for row in db.execute("SELECT key, stamp FROM files WHERE key=source").fetchall():
-        if stamps.get(row["key"]) != row["stamp"]:
+    for row in db.execute("SELECT key, stamp, doc, name FROM files WHERE key=source").fetchall():
+        e = by_key.get(row["key"])
+        if e is None or e["stamp"] != row["stamp"]:
             remove_file(db, row["key"])
             gone += 1
+            continue
+        # An unchanged file can still be shown differently than before: a
+        # namesake turned up in another folder, or a second folder was added.
+        if row["doc"] != e["doc"]:
+            rename_doc(db, row["key"], e["doc"])
+        if row["name"] != e["file"]:
+            for table, column in (("files", "name"), ("skipped", "file")):
+                db.execute(f"UPDATE {table} SET {column} = ? || substr({column}, ?) WHERE source=?",
+                           (e["file"], len(row["name"]) + 1, row["key"]))
+    db.commit()
     if gone:
-        db.commit()
         log(f"{gone} changed or removed file{'' if gone == 1 else 's'} dropped from the index")
 
     known = {r["key"] for r in db.execute("SELECT key FROM files")}
@@ -382,18 +441,24 @@ class Busy(RuntimeError):
     """Another update is already running."""
 
 
-def build(log=print):
-    """Bring the index up to date with the folders."""
+def build(log=print, models: bool = True):
+    """Bring the index up to date with the folders.
+
+    models=False leaves out the steps that need Ollama (embedding new passages
+    and writing summaries). That is enough to take a removed folder out of the
+    index; anything new is picked up by the next full update.
+    """
     if not _lock.acquire(blocking=False):
         raise Busy("An update is already running. Wait for it to finish.")
     try:
         log("Checking the folders for new or changed files")
         added = ingest(log)
         log(f"{added} new file{'' if added == 1 else 's'} read")
-        embedded = embed_pending(log)
-        if added or embedded or not config.VECTORS.exists():
+        embedded = embed_pending(log) if models else 0
+        if added or embedded or not models or not config.VECTORS.exists():
             write_matrix(log)
-        summarize(log)
+        if models:
+            summarize(log)
     finally:
         _lock.release()
 

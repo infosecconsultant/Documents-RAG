@@ -17,9 +17,9 @@ Double-click `Documents-RAG.exe`.
 2. Press **Start**. Your browser opens at http://127.0.0.1:8767.
 3. Ask something.
 
-The first Start does a bit of setup if it needs to: it installs Ollama when it isn't there, and
-asks before downloading the embedding model (`bge-m3`, 1.2 GB) and the answer model (`gpt-oss:20b`
-by default, 14 GB). After that, starting takes a couple of seconds.
+The first Start does a bit of setup if it needs to. It asks before each download: Ollama itself
+when it isn't installed (about 1 GB), the embedding model (`bge-m3`, 1.2 GB) and the answer model
+(`gpt-oss:20b` by default, 14 GB). After that, starting takes a couple of seconds.
 
 **Stop**, or closing the window, shuts the site down and unloads the models from the GPU.
 
@@ -32,7 +32,7 @@ The index does not watch the folders. When you add, edit or delete files, press
 Only what changed is re-read, so this is quick unless you've dropped in a lot of new material.
 
 To stop indexing a folder, select it and press **Remove selected**. Your files are left alone;
-only the index entries go.
+only the index entries go. This works without Ollama running.
 
 One folder can't sit inside another that's already listed. Add the parent or the child, not both.
 
@@ -42,12 +42,13 @@ One folder can't sit inside another that's already listed. Add the parent or the
 | --- | --- |
 | PDF | Text and tables, with page numbers in the citations. |
 | Word (`.docx`) | Split by heading. |
-| PowerPoint (`.pptx`), Excel (`.xlsx`), CSV | Slide text; spreadsheet rows as "column: value". |
+| PowerPoint (`.pptx`), Excel (`.xlsx`), CSV | Slide text; spreadsheet rows as "column: value". CSV can be separated by commas, semicolons, tabs or bars. |
 | HTML, Markdown, plain text, RST | |
-| ASN.1, WSDL, XSD, OpenAPI YAML | Split per definition, so you can ask what a message or endpoint looks like. |
+| ASN.1, WSDL, XSD, OpenAPI (YAML or JSON) | Split per definition, so you can ask what a message or endpoint looks like. |
 | ZIP | Anything above, found inside. |
 
-Sub-folders are included.
+Sub-folders are included. Hidden folders, meaning those whose name starts with a dot such as
+`.git`, are not.
 
 Some files can't be indexed. Those are listed in the launcher log and on the Documents tab, each
 with the reason, and they stay listed until you fix them and update again:
@@ -57,9 +58,15 @@ with the reason, and they stay listed until you fix them and update again:
 - Old Word files (`.doc`). Save them as `.docx` or PDF.
 - File types not in the table above.
 
-A PDF where only some pages are scans gets indexed, with a note saying how many pages were missed.
+Some files are indexed only in part, and are listed with a note saying what was left out:
 
-Pictures and diagrams inside documents are not read, only the text.
+- A PDF where some pages are pictures with no text layer, which is what a scan looks like. The
+  note says how many pages. A single such page in a longer file is taken to be a cover and is
+  not mentioned.
+- A spreadsheet or CSV with more than 20,000 rows on a sheet. Only the first 20,000 are read.
+
+Pictures and diagrams inside documents are not read, only the text. In a PDF, text that repeats
+in the top or bottom margin of most pages is treated as a running header or footer and left out.
 
 ## How documents are named and grouped
 
@@ -72,7 +79,8 @@ looks for a `v` followed by a number, so `Report 2024.pdf` and `Report 2025.pdf`
 different documents.
 
 Two files with the same name in different places (a `readme.md` in each folder, say) are kept
-apart and labelled with where they live.
+apart and labelled with where they live. The same release saved in two formats side by side,
+`Handbook v2.1.pdf` next to `Handbook v2.1.docx`, counts as one document.
 
 ## Choosing a model
 
@@ -113,7 +121,8 @@ uv run docs-rag models --use qwen3.8:27b    # switch the answer model
 uv run docs-rag serve                       # the web page without the launcher window
 ```
 
-Ollama needs to be running for these (`ollama serve`, or the Ollama tray app).
+Ollama needs to be running for these (`ollama serve`, or the Ollama tray app), except for
+listing and removing folders and for `stats`.
 
 ## How it works
 
@@ -127,7 +136,9 @@ at "how do I descale it" and bad at exact strings like part numbers and error co
 is the reverse.
 
 The top eight passages go to the answer model with an instruction to answer only from them and to
-cite each claim. If the passages don't contain the answer, it is told to say so rather than guess.
+cite each claim. When you search all documents, the first picks are spread out: no more than three
+from any one file, so that one long file cannot crowd out the rest. If that leaves places free,
+the next best passages fill them, whichever file they come from. If the passages don't contain the answer, it is told to say so rather than guess.
 That mostly works. It is still a language model, so for anything that matters, click the citation
 and read the source.
 
@@ -154,7 +165,8 @@ run with `uv`):
 - `settings.json` holds your folders and model choice
 - `launcher.log` is the launcher's log
 
-Delete `data` to start over. Move the exe somewhere else without it and you get a fresh, empty
+Delete `data` to start over. An index built by an older version that read files differently is
+rebuilt by itself on the next update, which means embedding everything once more. Move the exe somewhere else without it and you get a fresh, empty
 index there.
 
 A few things can be overridden with environment variables: `DOCS_RAG_DATA` (the data folder),
@@ -163,7 +175,15 @@ A few things can be overridden with environment variables: `DOCS_RAG_DATA` (the 
 The launcher and the web page follow the Windows light or dark setting. To pin the launcher to
 one, set `DOCS_RAG_THEME` to `light` or `dark`.
 
-The site only listens on 127.0.0.1, so it isn't reachable from other machines.
+The site only listens on 127.0.0.1, so it isn't reachable from other machines. It also answers
+only when it is addressed as `127.0.0.1` or `localhost`, which stops a web page open in the same
+browser from reaching it under a name of its own. A file opened from a citation is shown in a
+sandbox, so a script inside an indexed HTML file cannot use the page's access.
+
+If you do want the page on your network, `uv run docs-rag serve --host 0.0.0.0` listens on every
+interface. There is no login, so anyone who can reach the machine can search and open the indexed
+files. List the names or addresses other machines will use in `DOCS_RAG_ALLOWED_HOSTS`
+(comma separated); requests under any other name are refused.
 
 ## Building the exe
 

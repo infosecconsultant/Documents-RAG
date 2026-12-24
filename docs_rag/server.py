@@ -5,6 +5,7 @@ import json
 import queue
 import threading
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
@@ -14,6 +15,42 @@ from . import config, folders, index, llm, rag, versions
 
 app = FastAPI(title=config.APP_NAME)
 STATIC = Path(__file__).parent / "static"
+
+
+def _host_name(value: str) -> str:
+    """'127.0.0.1:8767' -> '127.0.0.1', '[::1]:8767' -> '::1'."""
+    value = value.strip().lower()
+    if value.startswith("["):
+        return value[1:].split("]", 1)[0]
+    return value.rsplit(":", 1)[0] if value.count(":") == 1 else value
+
+
+class LocalOnly:
+    """Refuse requests that reach this server under a name that is not its own.
+
+    The server has no login because it only listens on this machine. A web
+    page elsewhere can still get the browser to send requests here, either
+    directly or by pointing its own domain name at 127.0.0.1. Both show: the
+    Host header carries the foreign name, or the Origin header names the page.
+    """
+
+    def __init__(self, inner):
+        self.inner = inner
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http":
+            headers = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope["headers"]}
+            allowed = config.allowed_hosts()
+            origin = headers.get("origin")
+            if (_host_name(headers.get("host", "")) not in allowed
+                    or (origin is not None and _host_name(urlsplit(origin).netloc) not in allowed)):
+                response = JSONResponse({"error": "This address is not served."}, status_code=403)
+                await response(scope, receive, send)
+                return
+        await self.inner(scope, receive, send)
+
+
+app.add_middleware(LocalOnly)
 
 
 class Ask(BaseModel):
@@ -93,7 +130,14 @@ def open_file(file_id: int):
     path = folders.resolve(row["source"]) if row else None
     if not path or not path.is_file():
         raise HTTPException(404, "That file is no longer in one of the folders")
-    return FileResponse(path, filename=path.name, content_disposition_type="inline")
+    headers = {"X-Content-Type-Options": "nosniff"}
+    if path.suffix.lower() != ".pdf":
+        # An indexed HTML or XML file is somebody's document, not part of this
+        # site. The sandbox stops its scripts from running and from calling the
+        # API as if they were the page. (PDFs are left alone: browsers do not
+        # show a sandboxed PDF.)
+        headers["Content-Security-Policy"] = "sandbox"
+    return FileResponse(path, filename=path.name, content_disposition_type="inline", headers=headers)
 
 
 @app.post("/api/folders")

@@ -19,8 +19,9 @@ definition of the message or type, and show the relevant lines in a code block w
 - If the excerpts do not contain the answer, say so plainly and mention what they do cover. Never fill gaps from memory.
 - Be concise. Use short paragraphs or bullet lists, never tables. Do not add a list of sources at the end."""
 
-# With no document chosen, at most this many passages come from any one file, so
-# a single long file cannot crowd out everything else.
+# With no document chosen, the first passages picked come from different files:
+# at most this many from any one, so a single long file cannot crowd out
+# everything else. If that leaves places unfilled, the best of the rest take them.
 MAX_PER_FILE = 3
 
 STOP = set("a an and are as at be by for from how in is it of on or that the to what when which who "
@@ -47,7 +48,8 @@ def _matrix() -> tuple[np.ndarray, np.ndarray, np.ndarray]:
 
 def _keyword_query(question: str) -> str:
     terms = []
-    for t in re.findall(r"[A-Za-z0-9][A-Za-z0-9+_]*", question):
+    # \w covers letters of every script: "Kündigungsfrist" must stay one word.
+    for t in re.findall(r"[^\W_][\w+]*", question):
         if t.lower() in STOP or (len(t) < 2 and not t.isdigit()) or t in terms:
             continue
         terms.append(t)
@@ -83,13 +85,22 @@ def search(question: str, k: int = config.TOP_K, doc: str | None = None,
     top = np.argpartition(-scores, n - 1)[:n]
     dense = [int(ids[i]) for i in top[np.argsort(-scores[top])]]
 
-    # by keyword
+    # by keyword. The scope is part of the query: applied afterwards, a document
+    # whose matches rank below the cut-off would never be considered at all.
     keyword: list[int] = []
     fts = _keyword_query(question)
     if fts:
+        scope, args = [], []
+        if doc:
+            scope.append("f.doc=?")
+            args.append(doc)
+        if not include_superseded:
+            scope.append("f.superseded=0")
+        within = (" AND rowid IN (SELECT c.id FROM chunks c JOIN files f ON f.id=c.file_id WHERE "
+                  + " AND ".join(scope) + ")") if scope else ""
         rows = db.execute(
-            "SELECT rowid FROM chunks_fts WHERE chunks_fts MATCH ? "
-            "ORDER BY bm25(chunks_fts, 1.0, 2.0, 4.0) LIMIT ?", (fts, config.CANDIDATES * 8))
+            f"SELECT rowid FROM chunks_fts WHERE chunks_fts MATCH ?{within} "
+            "ORDER BY bm25(chunks_fts, 1.0, 2.0, 4.0) LIMIT ?", (fts, *args, config.CANDIDATES * 8))
         keyword = [r[0] for r in rows if r[0] in allowed][:config.CANDIDATES]
 
     # reciprocal rank fusion of the two rankings
@@ -105,16 +116,20 @@ def search(question: str, k: int = config.TOP_K, doc: str | None = None,
         list(fused))}
     db.close()
 
-    best, per_file = [], {}
-    for cid in sorted(fused, key=fused.get, reverse=True):
+    ranked = sorted(fused, key=fused.get, reverse=True)
+    best, held_back, per_file = [], [], {}
+    for cid in ranked:
         row = rows[cid]
-        if not doc:
-            if per_file.get(row["file_id"], 0) >= MAX_PER_FILE:
-                continue
-            per_file[row["file_id"]] = per_file.get(row["file_id"], 0) + 1
+        if not doc and per_file.get(row["file_id"], 0) >= MAX_PER_FILE:
+            held_back.append(cid)
+            continue
+        per_file[row["file_id"]] = per_file.get(row["file_id"], 0) + 1
         best.append(cid)
         if len(best) == k:
             break
+    # With only a file or two in the index the limit would leave places empty.
+    best += held_back[:k - len(best)]
+    best.sort(key=fused.get, reverse=True)
     return [{**rows[c], "score": round(fused[c], 5)} for c in best]
 
 

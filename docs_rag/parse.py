@@ -27,6 +27,7 @@ HEADING_RE = re.compile(
 )
 TOC_LINE_RE = re.compile(r"\.{4,}\s*\d+\s*$")
 MAX_ZIP_MEMBER = 200 * 1024 * 1024
+PAGE_MARGIN = 0.12      # share of the page height, top and bottom, where headers and footers sit
 
 
 @dataclass
@@ -85,8 +86,7 @@ def _parse_bytes(ext: str, data: bytes) -> tuple[str, list[Block], str]:
     if ext == ".docx":
         return "text", _parse_docx(data), ""
     from . import parse_extra
-    kind, blocks = parse_extra.parse(ext, data)
-    return kind, blocks, ""
+    return parse_extra.parse(ext, data)
 
 
 def _parse_zip(name: str, data: bytes, depth: int = 0) -> list[ParsedDoc]:
@@ -139,11 +139,13 @@ def _parse_pdf(data: bytes) -> tuple[list[Block], str]:
         return [], LOCKED_PDF
     image_only = 0          # pages that are a picture of text: an image and no text layer
 
-    # One entry per text block: list of (line text, max font size, all-bold?)
-    pages: list[list[list[tuple[str, float, bool]]]] = []
+    # One entry per text block: (lines, in the page margin?), where lines is a
+    # list of (line text, max font size, all-bold?)
+    pages: list[list[tuple[list[tuple[str, float, bool]], bool]]] = []
     size_chars: Counter = Counter()
     for page in doc:
         page_blocks = []
+        height = page.rect.height or 1.0
         for b in page.get_text("dict", sort=True)["blocks"]:
             if b.get("type") != 0:
                 continue
@@ -159,7 +161,9 @@ def _parse_pdf(data: bytes) -> tuple[list[Block], str]:
                     size_chars[round(s["size"], 1)] += len(s["text"])
                 lines.append((text, size, bold))
             if lines:
-                page_blocks.append(lines)
+                top, bottom = b["bbox"][1], b["bbox"][3]
+                in_margin = bottom <= height * PAGE_MARGIN or top >= height * (1 - PAGE_MARGIN)
+                page_blocks.append((lines, in_margin))
         if not page_blocks and page.get_images():
             image_only += 1
         pages.append(page_blocks)
@@ -167,15 +171,19 @@ def _parse_pdf(data: bytes) -> tuple[list[Block], str]:
         doc.close()
         return [], SCANNED_PDF if image_only else NO_TEXT
     problem = ""
-    if image_only >= 3 and image_only > len(pages) * 0.2:
-        problem = (f"Partly scanned: {image_only} of {len(pages)} pages have no text layer and "
-                   "were not read. Run OCR on the file to include them.")
+    # One picture page is usually a cover. More than that, or a large share of
+    # a short file, is worth telling the user about: they may be scans.
+    if image_only >= 2 or image_only >= len(pages) * 0.2 > 0:
+        problem = (f"{image_only} of {len(pages)} pages are pictures with no text layer and were not "
+                   "read. If they are scanned text, run OCR on the file to include them.")
     body_size = size_chars.most_common(1)[0][0] if size_chars else 10.0
 
-    # Running headers/footers repeat on most pages; drop them.
+    # Running headers/footers repeat on most pages; drop them. Only text in the
+    # top and bottom margins is considered: in the body of the page, text that
+    # repeats is content (the numbers in a table, a label on every page).
     counts: Counter = Counter()
     for page_blocks in pages:
-        keys = {_furniture_key(" ".join(t for t, _, _ in lines)) for lines in page_blocks}
+        keys = {_furniture_key(" ".join(t for t, _, _ in lines)) for lines, in_margin in page_blocks if in_margin}
         for k in keys:
             if len(k) < 200:
                 counts[k] += 1
@@ -192,8 +200,8 @@ def _parse_pdf(data: bytes) -> tuple[list[Block], str]:
     section = ""
     for page_no, page_blocks in enumerate(pages, 1):
         titles = toc_by_page.get(page_no, [])
-        for lines in page_blocks:
-            if _furniture_key(" ".join(t for t, _, _ in lines)) in furniture:
+        for lines, in_margin in page_blocks:
+            if in_margin and _furniture_key(" ".join(t for t, _, _ in lines)) in furniture:
                 continue
             para: list[str] = []
 
@@ -249,11 +257,27 @@ def _tidy(text: str) -> str:
 
 # ---------------------------------------------------------------- DOCX
 
+def _word_numbers_it(paragraph: Paragraph) -> bool:
+    """True if Word numbers this paragraph itself, directly or through its style."""
+    def numbered(ppr) -> bool | None:
+        num_pr = getattr(ppr, "numPr", None) if ppr is not None else None
+        if num_pr is None:
+            return None
+        return num_pr.numId is not None and num_pr.numId.val != 0      # numId 0 switches numbering off
+
+    found = numbered(paragraph._p.pPr)
+    style = paragraph.style
+    while found is None and style is not None:
+        found = numbered(style.element.pPr)
+        style = style.base_style
+    return bool(found)
+
+
 def _parse_docx(data: bytes) -> list[Block]:
     document: DocxDocument = docx.Document(io.BytesIO(data))
     blocks: list[Block] = []
     section = ""
-    counters = [0] * 9          # Word headings are often auto-numbered: rebuild the numbers
+    counters = [0] * 9          # where Word numbers the headings itself, rebuild the numbers
     for item in document.iter_inner_content():
         if isinstance(item, Paragraph):
             text = " ".join(item.text.split())
@@ -263,8 +287,8 @@ def _parse_docx(data: bytes) -> list[Block]:
             m = re.match(r"(?:Heading|heading)\s*(\d)", style)
             if m:
                 level = int(m.group(1))
-                if re.match(r"^(\d+(\.\d+)*|Annex|Appendix|[A-Z]\.\d)", text):
-                    section = text
+                if re.match(r"^(\d+(\.\d+)*|Annex|Appendix|[A-Z]\.\d)", text) or not _word_numbers_it(item):
+                    section = text      # numbered in the text itself, or not numbered at all
                 else:
                     counters[level - 1] += 1
                     counters[level:] = [0] * (9 - level)

@@ -89,6 +89,10 @@ class Controller:
         self.step("Ollama", "working")
         exe = find_ollama()
         if not exe:
+            if not self.confirm(
+                    "Ollama is not installed. It runs the models on this machine and is "
+                    "needed to go on.\n\nDownload and install it now (about 1 GB)?"):
+                raise Cancelled("Cancelled: Ollama was not installed.")
             self.install_ollama()
             exe = find_ollama()
             if not exe:
@@ -214,6 +218,13 @@ class Controller:
         self.ensure_ollama()
         self.ensure_models()
         self.ensure_index()
+
+    def prune(self):
+        """Take a removed folder's files out of the index. Needs neither Ollama nor the models."""
+        from . import index
+        self.step("Documents", "working")
+        index.build(log=self.log, models=False)
+        self.step("Documents", "done")
 
     def stop(self):
         """Stop the site, free the GPUs, and stop Ollama if this program started it."""
@@ -501,7 +512,7 @@ def main():
             return
         folders.remove(folder)
         show_folders()
-        run(ctl.refresh, "Removing the folder from the index…")
+        run(ctl.prune, "Removing the folder from the index…")
 
     choose_btn["command"] = add_folder
     rescan_btn["command"] = lambda: run(ctl.refresh, "Updating from the folders…")

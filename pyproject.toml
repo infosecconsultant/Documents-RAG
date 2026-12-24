@@ -20,7 +20,7 @@ dependencies = [
 ]
 
 [project.scripts]
-docs-rag = "docs_rag.cli:app"
+docs-rag = "docs_rag.cli:main"
 
 [dependency-groups]
 dev = ["pyinstaller>=6.11"]

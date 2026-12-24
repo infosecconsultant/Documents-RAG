@@ -25,6 +25,19 @@ EMBED_MODEL = os.environ.get("DOCS_RAG_EMBED_MODEL", "bge-m3")
 DEFAULT_CHAT_MODEL = "gpt-oss:20b"
 PORT = int(os.environ.get("DOCS_RAG_PORT", "8767"))
 
+# The web page answers only when asked for by one of these names. A web site
+# open in the same browser cannot get at the local server by pointing a name
+# of its own at 127.0.0.1 (DNS rebinding). Add names with DOCS_RAG_ALLOWED_HOSTS
+# (comma separated) when the page is deliberately served to other machines.
+LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
+EXTRA_HOSTS: set[str] = set()
+
+
+def allowed_hosts() -> set[str]:
+    named = {h.strip().lower() for h in os.environ.get("DOCS_RAG_ALLOWED_HOSTS", "").split(",") if h.strip()}
+    return LOCAL_HOSTS | EXTRA_HOSTS | named
+
+
 # Chunking
 CHUNK_WORDS = 320
 CHUNK_OVERLAP = 50

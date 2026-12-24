@@ -7,13 +7,14 @@ dropped from the index.
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 from pathlib import Path
 
 from . import config, versions
 
 SUPPORTED = (".pdf", ".docx", ".zip", ".xlsx", ".csv", ".pptx", ".txt", ".md", ".rst",
-             ".html", ".htm", ".asn", ".asn1", ".wsdl", ".xsd", ".yaml", ".yml")
+             ".html", ".htm", ".asn", ".asn1", ".wsdl", ".xsd", ".yaml", ".yml", ".json")
 # Not readable, but passed to the parser so it can say exactly why.
 REPORTED = (".doc",)
 
@@ -63,11 +64,27 @@ def folder_id(root: Path) -> str:
     return hashlib.sha1(str(root).lower().encode()).hexdigest()[:8]
 
 
+def display_names(roots: list[Path]) -> dict[Path, str]:
+    """A short name per folder: its own name, or enough of its path to tell two apart.
+
+    D:/x/Docs and E:/y/Docs become "x/Docs" and "y/Docs".
+    """
+    def tail(root: Path, depth: int) -> str:
+        return "/".join(root.parts[-depth:]) if root.name else str(root)
+
+    out: dict[Path, str] = {}
+    for root in roots:
+        depth = 1
+        while depth < len(root.parts) and any(
+                other != root and tail(other, depth).lower() == tail(root, depth).lower() for other in roots):
+            depth += 1
+        out[root] = tail(root, depth)
+    return out
+
+
 def labels() -> dict[str, str]:
-    """Display name per folder id: the folder's name, or its full path when two share a name."""
-    roots = current()
-    names = [r.name or str(r) for r in roots]
-    return {folder_id(r): (n if names.count(n) == 1 else str(r)) for r, n in zip(roots, names)}
+    """Display name per folder id (see display_names)."""
+    return {folder_id(r): name for r, name in display_names(current()).items()}
 
 
 def id_of(key: str) -> str:
@@ -94,17 +111,26 @@ def _doc_name(stem: str) -> str:
     return re.sub(r"\s{2,}", " ", name).strip()[:70] or stem[:70]
 
 
+def _walk(root: Path):
+    """Every file under root. Hidden folders (.git, .venv) are not entered."""
+    for here, dirs, files in os.walk(root):
+        dirs[:] = sorted(d for d in dirs if not d.startswith(".") and d != "__MACOSX")
+        for name in sorted(files):
+            yield Path(here) / name
+
+
 def scan(log=print) -> tuple[list[dict], list[tuple[str, str]]]:
     """List every indexable file, plus (file, reason) for types that cannot be indexed."""
     entries, unsupported = [], []
     roots = current()
+    shown = display_names(roots)
     for root in roots:
         if not root.is_dir():
             log(f"Folder not found, skipping it: {root}")
             continue
         fid, count = folder_id(root), 0
-        prefix = f"{root.name}/" if len(roots) > 1 else ""
-        for path in sorted(root.rglob("*")):
+        prefix = f"{shown[root]}/" if len(roots) > 1 else ""
+        for path in _walk(root):
             if not path.is_file() or path.name.startswith(("~$", ".")):
                 continue
             rel = path.relative_to(root).as_posix()
@@ -124,22 +150,29 @@ def scan(log=print) -> tuple[list[dict], list[tuple[str, str]]]:
                 "version": versions.version(path.stem),
                 "title": path.stem,
                 "file": prefix + rel,
+                # the folder it sits in, as shown to the user
+                "where": (Path(prefix + rel).parent.as_posix() if "/" in prefix + rel else shown[root]),
             })
             count += 1
         log(f"Folder {root}: {count} files")
 
-    # Unrelated files that happen to share a name ("readme" in two folders) are
-    # separate documents: tell them apart by where they live. Files that differ
-    # only by version are releases of one document and stay together.
-    same: dict[tuple, list[dict]] = {}
+    # "manual v1" and "Manual v2" are one document: use one spelling for both.
+    spelling: dict[str, str] = {}
     for e in entries:
-        same.setdefault((e["doc"].lower(), e["version"]), []).append(e)
-    for group in same.values():
-        if len(group) > 1:
-            for e in group:
-                where = Path(e["file"]).parent.as_posix()
-                if where in (".", ""):
-                    where = Path(e["path"]).parent.name
-                e["doc"] = f"{e['doc']} ({where})"[:90]
+        e["doc"] = spelling.setdefault(e["doc"].lower(), e["doc"])
+
+    # Unrelated files that happen to share a name ("readme" in two folders) are
+    # separate documents: tell them apart by where they live. A name counts as
+    # shared when the same version of it turns up in more than one folder. One
+    # release saved in two formats side by side (v2.1 as .pdf and .docx) does
+    # not, and neither do files that differ only by version: those are releases
+    # of one document and stay together, also once the name carries its folder.
+    places: dict[tuple, set[str]] = {}
+    for e in entries:
+        places.setdefault((e["doc"].lower(), e["version"]), set()).add(e["where"])
+    shared = {name for (name, _version), where in places.items() if len(where) > 1}
+    for e in entries:
+        if e["doc"].lower() in shared:
+            e["doc"] = f"{e['doc']} ({e['where']})"[:90]
     versions.mark_superseded(entries)
     return entries, unsupported
