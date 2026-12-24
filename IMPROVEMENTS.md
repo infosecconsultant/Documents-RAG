@@ -1,6 +1,67 @@
-# Possible improvements
+# Open questions and possible improvements
 
-Ideas noted during the December 2026 review. None of these is implemented.
+Work on this project was shelved in December 2026, after a review that fixed 20
+bugs and added follow-up questions and heading-based sections for Markdown and
+RST. This file records what was left undecided, what was never verified, and
+the ideas that were not taken up. Nothing listed under "Improvements" is
+implemented.
+
+## Open questions
+
+Decisions that were made one way during the review without being settled.
+Each says what the code does now and what the alternative is.
+
+1. **Which JSON files should be indexed?** Now: every `.json` file, alone or
+   inside a zip, the same as every `.yaml` file. Alternative: only files that
+   describe an API (OpenAPI or Swagger), with the rest listed as skipped. The
+   current choice is consistent but will bloat the index in folders that hold
+   large JSON data files.
+
+2. **When is a PDF "partly read"?** Now: when two or more pages are pictures
+   with no text layer, or one such page makes up a fifth of the file. A single
+   picture page in a longer file is taken to be a cover and not mentioned. This
+   flags a manual with a front and a back cover image. Is that too noisy, or
+   should every picture-only page be reported, as the README used to promise?
+
+3. **How short is too short for a passage?** Now: a section of fewer than three
+   words is dropped as a stray fragment (it was 12, which lost slides and
+   one-line answers). Three is a guess. Tiny passages cost little, but they can
+   crowd a search result with headings that have no body.
+
+4. **Where do PDF headers and footers end?** Now: text that repeats on 30% of
+   pages is removed only if it sits in the top or bottom 12% of the page.
+   Documents with tall letterheads or deep footers may need a wider margin;
+   documents with content near the page edge may need a narrower one.
+
+5. **Should an existing index be rebuilt automatically?** Now: yes. The index
+   carries a version, and a change in how files are read or split makes the
+   next update read and embed everything again, once. That is the only way the
+   fixes reach files that are already indexed, but on a large collection it
+   costs a full embedding run without asking.
+
+6. **Follow-up questions: how much context, and when does it end?** Now: the
+   last three turns are used, and the context ends only when "Start a new
+   conversation" is pressed or the page is reloaded. Open: whether changing the
+   "Search in" document should start a new conversation by itself, and whether
+   a new topic asked as a follow-up gets bent towards the old one often enough
+   to matter. That needs a real model to judge.
+
+7. **Should the question box clear after an answer?** Now: yes, once an answer
+   has arrived (it is kept if the request fails). Before the review it kept the
+   last question. This suits follow-ups; it may not suit rephrasing a question.
+
+8. **Is the page meant to be used from other machines?** Now: it answers only
+   as `127.0.0.1` or `localhost` unless names are listed in
+   `DOCS_RAG_ALLOWED_HOSTS`, and it has no login. If network use is wanted, a
+   password (item 7 under Improvements) should come first.
+
+9. **Should the launcher install Ollama at all?** Now: it asks, then runs the
+   installer. The alternative is to open the download page and let the user
+   install it, which removes the unsigned-download question (item 8 under
+   Improvements) entirely.
+
+10. **RST headings.** They were added together with the Markdown ones because
+    the gap was the same, without being asked for. Keep, or limit to Markdown.
 
 ## Not yet verified
 
